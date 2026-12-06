@@ -34,7 +34,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dry-run", action="store_true", help="Check patches without writing configs or backups")
     parser.add_argument("--ref", default="origin/custom-changes", help="Saved customizations (default: origin/custom-changes)")
-    parser.add_argument("--base", default="main", help="Upstream branch used to find the common ancestor (default: main)")
+    parser.add_argument("--base", default="origin/main", help="Upstream branch used to find the common ancestor (default: origin/main)")
     args = parser.parse_args()
     custom = git("rev-parse", "--verify", f"{args.ref}^{{commit}}").decode().strip()
     base = git("merge-base", args.base, custom).decode().strip()

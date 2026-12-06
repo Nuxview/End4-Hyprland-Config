@@ -11,7 +11,7 @@ switch branches, change your checkout, or run the updater itself.
 
 It reads the terminal escaping fix, Wi-Fi rescan button, and optimized SVG
 assets from `origin/custom-changes` and patches your installed files. It uses
-the common ancestor of `main` and that branch as the original version, so
+the common ancestor of `origin/main` and that branch as the original version, so
 unrelated changes made by updates or local edits can survive. Whitespace-only
 branch changes are ignored, and patch context must match without fuzz. Repeating the
 command skips changes that are already present. Keep this repository around
@@ -23,7 +23,9 @@ automatically and mapped to `${XDG_CONFIG_HOME:-~/.config}/` and
 are ignored. To save more customizations to existing files, commit them to
 your custom branch and push. Use
 `--ref custom-changes` if you want to read a local branch instead. `--base`
-defaults to `main`; it should name the branch tracking the original configs.
+defaults to `origin/main`, which `git fetch origin` refreshes even when your local
+`main` is behind. If your original configs come from a different branch, pass
+that branch with `--base`.
 
 All files are checked before anything is written. A conflict or missing file
 stops the command without changing installed configs. Resolve conflicting

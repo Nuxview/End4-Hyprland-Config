@@ -37,6 +37,7 @@ class ReapplyTests(unittest.TestCase):
             (self.config / name).write_text(self.base)
         self.git("add", ".")
         self.git("commit", "-qm", "Base")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.git("checkout", "-qb", "custom-changes")
         for name in ("one.qml", "two.qml"):
             (source / name).write_text(self.custom)
@@ -71,6 +72,20 @@ class ReapplyTests(unittest.TestCase):
         self.assertEqual(result.stdout.count("Would apply"), 2)
         self.assertEqual((self.config / "one.qml").read_text(), self.base)
         self.assertFalse(self.state.exists())
+
+    def test_upstream_addition_with_stale_local_main(self):
+        self.git("checkout", "-qb", "upstream-update")
+        (self.repo / "dots/.config/lens-search.sh").write_text("upstream script\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "Add upstream script")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("checkout", "custom-changes")
+        self.git("merge", "--no-edit", "origin/main")
+        self.git("update-ref", "refs/remotes/origin/custom-changes", "HEAD")
+        result = self.run_utility()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.config / "one.qml").read_text(), self.custom)
+        self.assertFalse((self.config / "lens-search.sh").exists())
 
     def test_conflict_changes_nothing(self):
         conflict = self.base.replace("old", "conflicting upstream fix")
@@ -111,7 +126,7 @@ class ReapplyTests(unittest.TestCase):
             path.write_text(self.base)
         self.git("add", ".")
         self.git("commit", "-qm", "Additional base files")
-        self.git("branch", "-f", "main", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         for name in ("dots/.config/extra.qml", "dots/.local/share/icons/icon.svg"):
             (self.repo / name).write_text(self.custom)
         self.git("commit", "-qam", "More customizations")
