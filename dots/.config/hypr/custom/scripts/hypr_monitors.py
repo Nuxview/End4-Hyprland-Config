@@ -516,16 +516,18 @@ def build_lua_config(internal_mon, external_mons, mode, ext_scale, vrr=False, ex
 
 def wait_for_wayland_output(output):
     # Hyprland can list HDMI even when it has no Wayland output global.
+    reason = "capture timed out"
     for _ in range(10):
         try:
             result = subprocess.run(["grim", "-s", ".1", "-o", output, "/dev/null"],
                                     capture_output=True, timeout=1)
             if result.returncode == 0:
                 return
+            reason = result.stderr.decode(errors="replace").strip() or f"grim exited with {result.returncode}"
         except subprocess.TimeoutExpired:
             pass
         time.sleep(.25)
-    raise RuntimeError(f"{output} is unavailable to Wayland clients")
+    raise RuntimeError(f"{output} is unavailable to Wayland clients ({reason})")
 
 
 def write_monitor_config(contents):
@@ -571,11 +573,30 @@ def apply_configuration(mode, scale_override=None, notify_user=True, vrr_overrid
         internal, externals, mode, ext_scale, **mode_options
     )
     previous = None
+    phase = "applying the layout"
     try:
         previous = MONITORS_LUA.read_text() if MONITORS_LUA.exists() else ""
         if mode == "second-only" and internal and not internal.get("disabled"):
-            write_monitor_config(build_lua_config(internal, externals, "extend-left", ext_scale, **mode_options))
-            wait_for_wayland_output(externals[0]["name"])
+            output = externals[0]["name"]
+            phase = "bringing up the external display"
+            staged = build_lua_config(internal, externals, "extend-left", ext_scale, **mode_options)
+            write_monitor_config(staged)
+            try:
+                wait_for_wayland_output(output)
+            except RuntimeError:
+                # Recreate a missing Wayland output while the laptop panel is still available.
+                reset = build_lua_config(internal, externals[1:], "extend-left", ext_scale, **mode_options)
+                write_monitor_config(reset + f'hl.monitor({{ output = "{output}", disabled = true }})\n')
+                for _ in range(10):
+                    if not any(m["name"] == output and not m.get("disabled") for m in get_hyprland_monitors()):
+                        break
+                    time.sleep(.25)
+                else:
+                    raise RuntimeError(f"{output} did not disable during recovery")
+                write_monitor_config(staged)
+                wait_for_wayland_output(output)
+            previous = staged
+        phase = "checking the external display after applying the layout" if mode == "second-only" else phase
         write_monitor_config(lua_code)
         if mode == "second-only":
             wait_for_wayland_output(externals[0]["name"])
@@ -586,7 +607,7 @@ def apply_configuration(mode, scale_override=None, notify_user=True, vrr_overrid
                 write_monitor_config(previous)
             except (OSError, subprocess.SubprocessError) as rollback_error:
                 print(f"Could not restore monitor config: {rollback_error}", file=sys.stderr)
-        notify("Display Configuration", f"Could not apply {mode}: {error}")
+        notify("Display Configuration", f"Could not apply {mode} while {phase}: {error}")
         return False
     save_state(state)
 
