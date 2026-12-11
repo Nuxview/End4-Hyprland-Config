@@ -5,16 +5,21 @@ import Quickshell
 import Quickshell.Wayland
 import Quickshell.Io
 import Quickshell.Hyprland
+import Quickshell.Services.Pipewire
 
 PanelWindow {
     id: root
 
     anchors.top: true
+    readonly property ShellScreen targetScreen: Quickshell.screens.find(s => s.name && s.name === Hyprland.focusedMonitor?.name)
+        ?? Quickshell.screens.find(s => s.name) ?? null
+    screen: targetScreen
     margins.top: 8
     implicitWidth: Math.min(960, screen ? screen.width - 24 : 960)
     implicitHeight: Math.min(510, screen ? screen.height - 96 : 510)
     exclusiveZone: 0
-    visible: Quickshell.env("PROJECT_DISPLAY_SHOW") === "1"
+    property bool opened: Quickshell.env("PROJECT_DISPLAY_SHOW") === "1"
+    visible: opened && targetScreen !== null
 
     Component.onCompleted: {
         updateTheme();
@@ -31,7 +36,7 @@ PanelWindow {
 
     PanelWindow {
         visible: root.visible
-        screen: root.screen
+        screen: root.targetScreen
         anchors { top: true; bottom: true; left: true; right: true }
         exclusionMode: ExclusionMode.Ignore
         color: "transparent"
@@ -41,13 +46,13 @@ PanelWindow {
 
         MouseArea {
             anchors.fill: parent
-            onClicked: root.visible = false
+            onClicked: root.opened = false
         }
     }
 
     IpcHandler {
         target: "projectDisplay"
-        function toggle(): void { root.visible = !root.visible; }
+        function toggle(): void { root.opened = !root.opened; }
     }
 
     color: "transparent"
@@ -58,7 +63,6 @@ PanelWindow {
 
     // Active Tab: 0 = Display, 1 = Audio
     property int activeTab: 0
-    onActiveTabChanged: if (activeTab === 1) refreshState()
 
     // Dynamic Theme colors with full Material 3 fallback
     readonly property var fallbackTheme: ({
@@ -121,8 +125,12 @@ PanelWindow {
     property var availableRates: [60, 75, 100]
     property var availableResolutions: ["1920x1080", "1360x768", "1280x720"]
 
-    property var audioSinks: []
-    property var audioSources: []
+    readonly property list<var> audioSinks: Pipewire.nodes.values.filter(node => node.audio && node.isSink && !node.isStream)
+    readonly property list<var> audioSources: Pipewire.nodes.values.filter(node => node.audio && !node.isSink && !node.isStream)
+
+    PwObjectTracker {
+        objects: root.visible && root.activeTab === 1 ? [...root.audioSinks, ...root.audioSources] : []
+    }
 
     // Runner for hypr-monitors commands
     function runCommand(args) {
@@ -171,22 +179,10 @@ PanelWindow {
 
     function selectAudioSink(sinkId) {
         runCommand(["hypr-monitors", "audio-sink", sinkId.toString()]);
-        refreshTimer.restart();
     }
 
     function selectAudioSource(sourceId) {
         runCommand(["hypr-monitors", "audio-source", sourceId.toString()]);
-        refreshTimer.restart();
-    }
-
-    function setDeviceVolume(devId, pct) {
-        runCommand(["hypr-monitors", "audio-volume", devId.toString(), pct.toString()]);
-        refreshTimer.restart();
-    }
-
-    function toggleDeviceMute(devId) {
-        runCommand(["hypr-monitors", "audio-mute", devId.toString()]);
-        refreshTimer.restart();
     }
 
     readonly property list<string> monitorCommand: ["python3", Quickshell.shellDir + "/hypr_monitors.py"]
@@ -203,10 +199,10 @@ PanelWindow {
         onTriggered: refreshState()
     }
 
-    // Process to query full monitor and audio JSON from hypr-monitors
+    // Process to query the monitor state
     Process {
         id: jsonProc
-        command: root.monitorCommand.concat(["json"])
+        command: root.monitorCommand.concat(["json", "--display-only"])
         stdout: StdioCollector {
             onStreamFinished: {
                 try {
@@ -234,8 +230,6 @@ PanelWindow {
                         root.isTV = false;
                     }
 
-                    root.audioSinks = parsed.sinks || [];
-                    root.audioSources = parsed.sources || [];
                 } catch(e) { console.warn("Could not read display state:", e); }
             }
         }
@@ -251,7 +245,7 @@ PanelWindow {
 
         focus: true
         onVisibleChanged: if (visible) forceActiveFocus()
-        Keys.onEscapePressed: root.visible = false
+        Keys.onEscapePressed: root.opened = false
         Keys.onTabPressed: activeTab = (activeTab === 0 ? 1 : 0)
         Keys.onPressed: event => {
             const modes = ["laptop-only", "mirror", "extend-right", "second-only"];
@@ -288,77 +282,53 @@ PanelWindow {
                     }
                 }
 
-                // Title & Subtitle
-                ColumnLayout {
+                Text {
                     Layout.fillWidth: true
-                    spacing: 1
-
-                    Text {
-                        text: "Display & Audio"
-                        font.family: "Google Sans Flex"
-                        font.pixelSize: 18
-                        font.weight: Font.DemiBold
-                        color: root.theme.on_surface
-                    }
-
-                    Text {
-                        text: "Super + P Quick Projection Center"
-                        font.family: "Google Sans Flex"
-                        font.pixelSize: 11
-                        font.weight: Font.Normal
-                        color: root.theme.on_surface_variant
-                    }
+                    Layout.alignment: Qt.AlignVCenter
+                    text: "Display & Audio"
+                    font.family: "Google Sans Flex"
+                    font.pixelSize: 18
+                    font.weight: Font.DemiBold
+                    color: root.theme.on_surface
                 }
 
-                // Refresh Button
+                // Auto-Detect Displays Button
                 Rectangle {
-                    implicitWidth: 34
-                    implicitHeight: 34
-                    radius: 17
-                    color: refreshHover.containsMouse ? root.theme.surface_container_highest : root.theme.surface_container_high
+                    implicitWidth: detectRow.implicitWidth + 20
+                    implicitHeight: 32
+                    radius: 10
+                    color: detectHover.containsMouse ? root.theme.surface_container_highest : root.theme.surface_container_high
                     border.color: root.theme.outline_variant
                     border.width: 1
 
-                    Text {
+                    RowLayout {
+                        id: detectRow
                         anchors.centerIn: parent
-                        text: "refresh"
-                        font.family: "Material Symbols Rounded"
-                        font.pixelSize: 18
-                        color: root.theme.on_surface_variant
+                        spacing: 6
+                        Text {
+                            text: "sync"
+                            font.family: "Material Symbols Rounded"
+                            font.pixelSize: 16
+                            color: root.theme.primary
+                        }
+                        Text {
+                            text: "Auto-Detect"
+                            font.family: "Google Sans Flex"
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                            color: root.theme.on_surface
+                        }
                     }
 
                     MouseArea {
-                        id: refreshHover
+                        id: detectHover
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: refreshState()
-                    }
-                }
-
-                // Close Button
-                Rectangle {
-                    implicitWidth: 34
-                    implicitHeight: 34
-                    radius: 17
-                    color: closeHover.containsMouse ? root.theme.surface_container_highest : root.theme.surface_container_high
-                    border.color: root.theme.outline_variant
-                    border.width: 1
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: "close"
-                        font.family: "Material Symbols Rounded"
-                        font.pixelSize: 18
-                        color: root.theme.on_surface
-                    }
-
-                    MouseArea {
-                        id: closeHover
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.visible = false
+                        onClicked: {
+                            runCommand(["hypr-monitors", "auto"]);
+                            refreshTimer.restart();
+                        }
                     }
                 }
             }
@@ -1337,12 +1307,18 @@ PanelWindow {
                         Repeater {
                             model: audioSinks
                             delegate: Rectangle {
+                                readonly property bool active: modelData === Pipewire.defaultAudioSink
+                                readonly property string deviceName: modelData.nickname || modelData.description || modelData.name
+                                readonly property bool muted: modelData.audio.muted
+                                readonly property int volume: Math.round(modelData.audio.volume * 100)
+                                enabled: modelData.ready
+
                                 Layout.fillWidth: true
                                 implicitHeight: 74
                                 radius: 14
-                                color: modelData.active ? root.theme.surface_container_highest : (sinkCardArea.containsMouse ? root.theme.surface_container_highest : root.theme.surface_container_high)
-                                border.color: modelData.active ? root.theme.primary : root.theme.outline_variant
-                                border.width: modelData.active ? 1.5 : 1
+                                color: active ? root.theme.surface_container_highest : (sinkCardArea.containsMouse ? root.theme.surface_container_highest : root.theme.surface_container_high)
+                                border.color: active ? root.theme.primary : root.theme.outline_variant
+                                border.width: active ? 1.5 : 1
 
                                 MouseArea {
                                     id: sinkCardArea
@@ -1363,31 +1339,31 @@ PanelWindow {
                                         spacing: 10
 
                                         Text {
-                                            text: modelData.name.toLowerCase().includes("hdmi") ? "tv" : (modelData.name.toLowerCase().includes("headset") ? "headphones" : "speaker")
+                                            text: deviceName.toLowerCase().includes("hdmi") ? "tv" : (deviceName.toLowerCase().includes("headset") ? "headphones" : "speaker")
                                             font.family: "Material Symbols Rounded"
                                             font.pixelSize: 20
-                                            color: modelData.active ? root.theme.primary : root.theme.on_surface_variant
+                                            color: active ? root.theme.primary : root.theme.on_surface_variant
                                         }
 
                                         ColumnLayout {
                                             Layout.fillWidth: true
                                             spacing: 1
                                             Text {
-                                                text: modelData.name
+                                                text: deviceName
                                                 font.family: "Google Sans Flex"
                                                 font.pixelSize: 13
-                                                font.weight: modelData.active ? Font.DemiBold : Font.Normal
-                                                color: modelData.active ? root.theme.on_surface : root.theme.on_surface_variant
+                                                font.weight: active ? Font.DemiBold : Font.Normal
+                                                color: active ? root.theme.on_surface : root.theme.on_surface_variant
                                                 elide: Text.ElideRight
                                                 Layout.fillWidth: true
                                             }
                                         }
 
                                         Text {
-                                            text: modelData.active ? "check_circle" : "radio_button_unchecked"
+                                            text: active ? "check_circle" : "radio_button_unchecked"
                                             font.family: "Material Symbols Rounded"
                                             font.pixelSize: 20
-                                            color: modelData.active ? root.theme.primary : root.theme.outline
+                                            color: active ? root.theme.primary : root.theme.outline
                                         }
 
                                     }
@@ -1398,10 +1374,10 @@ PanelWindow {
                                         spacing: 8
 
                                         Text {
-                                            text: modelData.muted ? "volume_off" : "volume_up"
+                                            text: muted ? "volume_off" : "volume_up"
                                             font.family: "Material Symbols Rounded"
                                             font.pixelSize: 16
-                                            color: modelData.muted ? root.theme.error : root.theme.on_surface_variant
+                                            color: muted ? root.theme.error : root.theme.on_surface_variant
                                         }
 
                                         // Interactive Volume Track
@@ -1413,10 +1389,10 @@ PanelWindow {
                                             color: root.theme.surface_container_lowest
 
                                             Rectangle {
-                                                width: Math.max(6, volTrack.width * (Math.min(100, modelData.volume) / 100))
+                                                width: Math.max(6, volTrack.width * (Math.min(100, volume) / 100))
                                                 height: parent.height
                                                 radius: 4
-                                                color: modelData.muted ? root.theme.error : root.theme.primary
+                                                color: muted ? root.theme.error : root.theme.primary
                                             }
 
                                             MouseArea {
@@ -1425,43 +1401,43 @@ PanelWindow {
                                                 onPositionChanged: mouse => {
                                                     if (pressed) {
                                                         let pct = Math.round(Math.max(0, Math.min(100, (mouse.x / width) * 100)));
-                                                        setDeviceVolume(modelData.id, pct);
+                                                        modelData.audio.volume = pct / 100;
                                                     }
                                                 }
                                                 onPressed: mouse => {
                                                     let pct = Math.round(Math.max(0, Math.min(100, (mouse.x / width) * 100)));
-                                                    setDeviceVolume(modelData.id, pct);
+                                                    modelData.audio.volume = pct / 100;
                                                 }
                                             }
                                         }
 
                                         Text {
-                                            text: modelData.muted ? "MUTED" : (modelData.volume + "%")
+                                            text: muted ? "MUTED" : (volume + "%")
                                             font.family: "JetBrainsMono Nerd Font"
                                             font.pixelSize: 10
                                             font.weight: Font.DemiBold
-                                            color: modelData.muted ? root.theme.error : root.theme.on_surface_variant
+                                            color: muted ? root.theme.error : root.theme.on_surface_variant
                                         }
 
                                         // Mute Toggle Button
                                         Rectangle {
                                             implicitWidth: 26; implicitHeight: 22; radius: 6
-                                            color: modelData.muted ? root.theme.error_container : root.theme.surface_container_lowest
+                                            color: muted ? root.theme.error_container : root.theme.surface_container_lowest
                                             border.color: root.theme.outline_variant
                                             border.width: 1
 
                                             Text {
                                                 anchors.centerIn: parent
-                                                text: modelData.muted ? "volume_off" : "volume_up"
+                                                text: muted ? "volume_off" : "volume_up"
                                                 font.family: "Material Symbols Rounded"
                                                 font.pixelSize: 13
-                                                color: modelData.muted ? root.theme.error : root.theme.on_surface_variant
+                                                color: muted ? root.theme.error : root.theme.on_surface_variant
                                             }
 
                                             MouseArea {
                                                 anchors.fill: parent
                                                 cursorShape: Qt.PointingHandCursor
-                                                onClicked: toggleDeviceMute(modelData.id)
+                                                onClicked: modelData.audio.muted = !modelData.audio.muted
                                             }
                                         }
                                     }
@@ -1503,12 +1479,18 @@ PanelWindow {
                         Repeater {
                             model: audioSources
                             delegate: Rectangle {
+                                readonly property bool active: modelData === Pipewire.defaultAudioSource
+                                readonly property string deviceName: modelData.nickname || modelData.description || modelData.name
+                                readonly property bool muted: modelData.audio.muted
+                                readonly property int volume: Math.round(modelData.audio.volume * 100)
+                                enabled: modelData.ready
+
                                 Layout.fillWidth: true
                                 implicitHeight: 74
                                 radius: 14
-                                color: modelData.active ? root.theme.surface_container_highest : (srcCardArea.containsMouse ? root.theme.surface_container_highest : root.theme.surface_container_high)
-                                border.color: modelData.active ? root.theme.primary : root.theme.outline_variant
-                                border.width: modelData.active ? 1.5 : 1
+                                color: active ? root.theme.surface_container_highest : (srcCardArea.containsMouse ? root.theme.surface_container_highest : root.theme.surface_container_high)
+                                border.color: active ? root.theme.primary : root.theme.outline_variant
+                                border.width: active ? 1.5 : 1
 
                                 MouseArea {
                                     id: srcCardArea
@@ -1529,31 +1511,31 @@ PanelWindow {
                                         spacing: 10
 
                                         Text {
-                                            text: modelData.name.toLowerCase().includes("headset") ? "headphones" : "mic"
+                                            text: deviceName.toLowerCase().includes("headset") ? "headphones" : "mic"
                                             font.family: "Material Symbols Rounded"
                                             font.pixelSize: 20
-                                            color: modelData.active ? root.theme.primary : root.theme.on_surface_variant
+                                            color: active ? root.theme.primary : root.theme.on_surface_variant
                                         }
 
                                         ColumnLayout {
                                             Layout.fillWidth: true
                                             spacing: 1
                                             Text {
-                                                text: modelData.name
+                                                text: deviceName
                                                 font.family: "Google Sans Flex"
                                                 font.pixelSize: 13
-                                                font.weight: modelData.active ? Font.DemiBold : Font.Normal
-                                                color: modelData.active ? root.theme.on_surface : root.theme.on_surface_variant
+                                                font.weight: active ? Font.DemiBold : Font.Normal
+                                                color: active ? root.theme.on_surface : root.theme.on_surface_variant
                                                 elide: Text.ElideRight
                                                 Layout.fillWidth: true
                                             }
                                         }
 
                                         Text {
-                                            text: modelData.active ? "check_circle" : "radio_button_unchecked"
+                                            text: active ? "check_circle" : "radio_button_unchecked"
                                             font.family: "Material Symbols Rounded"
                                             font.pixelSize: 20
-                                            color: modelData.active ? root.theme.primary : root.theme.outline
+                                            color: active ? root.theme.primary : root.theme.outline
                                         }
 
                                     }
@@ -1564,10 +1546,10 @@ PanelWindow {
                                         spacing: 8
 
                                         Text {
-                                            text: modelData.muted ? "mic_off" : "mic"
+                                            text: muted ? "mic_off" : "mic"
                                             font.family: "Material Symbols Rounded"
                                             font.pixelSize: 16
-                                            color: modelData.muted ? root.theme.error : root.theme.on_surface_variant
+                                            color: muted ? root.theme.error : root.theme.on_surface_variant
                                         }
 
                                         Rectangle {
@@ -1578,10 +1560,10 @@ PanelWindow {
                                             color: root.theme.surface_container_lowest
 
                                             Rectangle {
-                                                width: Math.max(6, srcTrack.width * (Math.min(100, modelData.volume) / 100))
+                                                width: Math.max(6, srcTrack.width * (Math.min(100, volume) / 100))
                                                 height: parent.height
                                                 radius: 4
-                                                color: modelData.muted ? root.theme.error : root.theme.primary
+                                                color: muted ? root.theme.error : root.theme.primary
                                             }
 
                                             MouseArea {
@@ -1590,43 +1572,43 @@ PanelWindow {
                                                 onPositionChanged: mouse => {
                                                     if (pressed) {
                                                         let pct = Math.round(Math.max(0, Math.min(100, (mouse.x / width) * 100)));
-                                                        setDeviceVolume(modelData.id, pct);
+                                                        modelData.audio.volume = pct / 100;
                                                     }
                                                 }
                                                 onPressed: mouse => {
                                                     let pct = Math.round(Math.max(0, Math.min(100, (mouse.x / width) * 100)));
-                                                    setDeviceVolume(modelData.id, pct);
+                                                    modelData.audio.volume = pct / 100;
                                                 }
                                             }
                                         }
 
                                         Text {
-                                            text: modelData.muted ? "MUTED" : (modelData.volume + "%")
+                                            text: muted ? "MUTED" : (volume + "%")
                                             font.family: "JetBrainsMono Nerd Font"
                                             font.pixelSize: 10
                                             font.weight: Font.DemiBold
-                                            color: modelData.muted ? root.theme.error : root.theme.on_surface_variant
+                                            color: muted ? root.theme.error : root.theme.on_surface_variant
                                         }
 
                                         // Mute Toggle Button
                                         Rectangle {
                                             implicitWidth: 26; implicitHeight: 22; radius: 6
-                                            color: modelData.muted ? root.theme.error_container : root.theme.surface_container_lowest
+                                            color: muted ? root.theme.error_container : root.theme.surface_container_lowest
                                             border.color: root.theme.outline_variant
                                             border.width: 1
 
                                             Text {
                                                 anchors.centerIn: parent
-                                                text: modelData.muted ? "mic_off" : "mic"
+                                                text: muted ? "mic_off" : "mic"
                                                 font.family: "Material Symbols Rounded"
                                                 font.pixelSize: 13
-                                                color: modelData.muted ? root.theme.error : root.theme.on_surface_variant
+                                                color: muted ? root.theme.error : root.theme.on_surface_variant
                                             }
 
                                             MouseArea {
                                                 anchors.fill: parent
                                                 cursorShape: Qt.PointingHandCursor
-                                                onClicked: toggleDeviceMute(modelData.id)
+                                                onClicked: modelData.audio.muted = !modelData.audio.muted
                                             }
                                         }
                                     }
@@ -1642,46 +1624,6 @@ PanelWindow {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 10
-
-                // Auto-Detect Displays Button
-                Rectangle {
-                    implicitWidth: detectRow.implicitWidth + 20
-                    implicitHeight: 32
-                    radius: 10
-                    color: detectHover.containsMouse ? root.theme.surface_container_highest : root.theme.surface_container_high
-                    border.color: root.theme.outline_variant
-                    border.width: 1
-
-                    RowLayout {
-                        id: detectRow
-                        anchors.centerIn: parent
-                        spacing: 6
-                        Text {
-                            text: "sync"
-                            font.family: "Material Symbols Rounded"
-                            font.pixelSize: 16
-                            color: root.theme.primary
-                        }
-                        Text {
-                            text: "Auto-Detect"
-                            font.family: "Google Sans Flex"
-                            font.pixelSize: 12
-                            font.weight: Font.Medium
-                            color: root.theme.on_surface
-                        }
-                    }
-
-                    MouseArea {
-                        id: detectHover
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            runCommand(["hypr-monitors", "auto"]);
-                            refreshTimer.restart();
-                        }
-                    }
-                }
 
                 Item { Layout.fillWidth: true }
 

@@ -442,6 +442,30 @@ def get_optimal_scale(mon, state):
     else:
         return 1.0
 
+def external_mode(monitor, rate, resolution):
+    if not resolution and rate == "preferred":
+        return "preferred"
+
+    modes = [re.fullmatch(r"(\d+x\d+)@([\d.]+)Hz", mode) for mode in monitor.get("availableModes", [])]
+    modes = [mode.groups() for mode in modes if mode]
+    if resolution and "@" in resolution:
+        resolution, rate = resolution.split("@", 1)
+        rate = rate.removesuffix("Hz")
+    if rate != "preferred" and not re.fullmatch(r"\d+(?:\.\d+)?", rate):
+        return "preferred"
+    candidates = [(size, hz) for size, hz in modes
+                  if (not resolution or size == resolution)
+                  and (rate == "preferred" or abs(float(hz) - float(rate)) < 0.5)]
+    if not candidates:
+        return "preferred"
+    preferred_size = modes[0][0]
+    size, hz = min(candidates, key=lambda mode: (
+        mode[0] != preferred_size,
+        abs(float(mode[1]) - float(rate)) if rate != "preferred" else 0,
+    ))
+    return f"{size}@{hz}"
+
+
 def build_lua_config(internal_mon, external_mons, mode, ext_scale, vrr=False, ext_rate="preferred", ext_res=None):
     lines = [
         "-- Generated automatically by hypr-monitors",
@@ -452,22 +476,11 @@ def build_lua_config(internal_mon, external_mons, mode, ext_scale, vrr=False, ex
     int_name = internal_mon.get("name", "eDP-1") if internal_mon else "eDP-1"
     vrr_val = 1 if vrr else 0
 
-    # Build mode string
-    if ext_res and "@" in str(ext_res):
-        mode_spec = ext_res
-    elif ext_res:
-        rate_part = f"@{ext_rate}" if ext_rate != "preferred" else "@60"
-        mode_spec = f"{ext_res}{rate_part}"
-    elif ext_rate and ext_rate != "preferred":
-        mode_spec = f"preferred@{ext_rate}"
-    else:
-        mode_spec = "preferred"
-
     if mode == "second-only":
-        lines.append(f'hl.monitor({{ output = "{int_name}", disabled = true }})')
         for ext in external_mons:
             e_name = ext.get("name", "")
-            lines.append(f'hl.monitor({{ output = "{e_name}", mode = "{mode_spec}", position = "0x0", scale = {ext_scale}, vrr = {vrr_val} }})')
+            lines.append(f'hl.monitor({{ output = "{e_name}", mode = "{external_mode(ext, ext_rate, ext_res)}", position = "0x0", scale = {ext_scale}, vrr = {vrr_val} }})')
+        lines.append(f'hl.monitor({{ output = "{int_name}", disabled = true }})')
 
     elif mode == "laptop-only" or not external_mons:
         lines.append(f'hl.monitor({{ output = "{int_name}", mode = "preferred", position = "0x0", scale = 1, bitdepth = 8 }})')
@@ -484,22 +497,41 @@ def build_lua_config(internal_mon, external_mons, mode, ext_scale, vrr=False, ex
     elif mode == "extend-left":
         for ext in external_mons:
             e_name = ext.get("name", "")
-            lines.append(f'hl.monitor({{ output = "{e_name}", mode = "{mode_spec}", position = "0x0", scale = {ext_scale}, vrr = {vrr_val} }})')
+            lines.append(f'hl.monitor({{ output = "{e_name}", mode = "{external_mode(ext, ext_rate, ext_res)}", position = "0x0", scale = {ext_scale}, vrr = {vrr_val} }})')
         lines.append(f'hl.monitor({{ output = "{int_name}", mode = "preferred", position = "auto-right", scale = 1, bitdepth = 8 }})')
 
     elif mode == "extend-above":
         lines.append(f'hl.monitor({{ output = "{int_name}", mode = "preferred", position = "0x0", scale = 1, bitdepth = 8 }})')
         for ext in external_mons:
             e_name = ext.get("name", "")
-            lines.append(f'hl.monitor({{ output = "{e_name}", mode = "{mode_spec}", position = "auto-up", scale = {ext_scale}, vrr = {vrr_val} }})')
+            lines.append(f'hl.monitor({{ output = "{e_name}", mode = "{external_mode(ext, ext_rate, ext_res)}", position = "auto-up", scale = {ext_scale}, vrr = {vrr_val} }})')
 
     else:  # extend-right (default)
         lines.append(f'hl.monitor({{ output = "{int_name}", mode = "preferred", position = "0x0", scale = 1, bitdepth = 8 }})')
         for ext in external_mons:
             e_name = ext.get("name", "")
-            lines.append(f'hl.monitor({{ output = "{e_name}", mode = "{mode_spec}", position = "auto-right", scale = {ext_scale}, vrr = {vrr_val} }})')
+            lines.append(f'hl.monitor({{ output = "{e_name}", mode = "{external_mode(ext, ext_rate, ext_res)}", position = "auto-right", scale = {ext_scale}, vrr = {vrr_val} }})')
 
     return "\n".join(lines) + "\n"
+
+def wait_for_wayland_output(output):
+    # Hyprland can list HDMI even when it has no Wayland output global.
+    for _ in range(10):
+        try:
+            result = subprocess.run(["grim", "-s", ".1", "-o", output, "/dev/null"],
+                                    capture_output=True, timeout=1)
+            if result.returncode == 0:
+                return
+        except subprocess.TimeoutExpired:
+            pass
+        time.sleep(.25)
+    raise RuntimeError(f"{output} is unavailable to Wayland clients")
+
+
+def write_monitor_config(contents):
+    MONITORS_LUA.write_text(contents)
+    subprocess.run(["hyprctl", "reload", "config-only"], check=True, timeout=3)
+
 
 def apply_configuration(mode, scale_override=None, notify_user=True, vrr_override=None, rate_override=None, res_override=None):
     state = load_state()
@@ -533,26 +565,30 @@ def apply_configuration(mode, scale_override=None, notify_user=True, vrr_overrid
 
     state["mode"] = mode
     state["ext_scale"] = ext_scale
-    save_state(state)
-
+    mode_options = dict(vrr=state.get("vrr", False), ext_rate=state.get("ext_rate", "preferred"),
+                        ext_res=state.get("ext_res"))
     lua_code = build_lua_config(
-        internal, externals, mode, ext_scale,
-        vrr=state.get("vrr", False),
-        ext_rate=state.get("ext_rate", "preferred"),
-        ext_res=state.get("ext_res")
+        internal, externals, mode, ext_scale, **mode_options
     )
+    previous = None
     try:
-        with open(MONITORS_LUA, "w") as f:
-            f.write(lua_code)
-    except Exception as e:
-        print(f"Failed to write {MONITORS_LUA}: {e}", file=sys.stderr)
+        previous = MONITORS_LUA.read_text() if MONITORS_LUA.exists() else ""
+        if mode == "second-only" and internal and not internal.get("disabled"):
+            write_monitor_config(build_lua_config(internal, externals, "extend-left", ext_scale, **mode_options))
+            wait_for_wayland_output(externals[0]["name"])
+        write_monitor_config(lua_code)
+        if mode == "second-only":
+            wait_for_wayland_output(externals[0]["name"])
+    except (OSError, subprocess.SubprocessError, RuntimeError) as error:
+        print(f"Could not apply display mode: {error}", file=sys.stderr)
+        if previous is not None:
+            try:
+                write_monitor_config(previous)
+            except (OSError, subprocess.SubprocessError) as rollback_error:
+                print(f"Could not restore monitor config: {rollback_error}", file=sys.stderr)
+        notify("Display Configuration", f"Could not apply {mode}: {error}")
         return False
-
-    try:
-        subprocess.run(["hyprctl", "reload", "config-only"], check=True, timeout=3)
-    except Exception as e:
-        print(f"Failed to reload hyprctl: {e}", file=sys.stderr)
-        return False
+    save_state(state)
 
     if notify_user:
         mode_titles = {
@@ -663,11 +699,11 @@ def current_projection_mode(internal, externals):
     return "extend-left" if external["x"] < internal["x"] else "extend-right"
 
 
-def export_json():
+def export_json(display_only=False):
     state = load_state()
     monitors = get_hyprland_monitors()
     internal, externals = classify_monitors(monitors)
-    audio = get_audio_devices()
+    audio = {} if display_only else get_audio_devices()
 
     ext_data = None
     if externals:
@@ -844,7 +880,8 @@ def main():
     subparsers.add_parser("daemon", help="Run background monitor detection daemon")
     subparsers.add_parser("auto", help="Auto-detect and configure connected displays")
     subparsers.add_parser("status", help="Print current display status")
-    subparsers.add_parser("json", help="Export full display & audio state as JSON")
+    p_json = subparsers.add_parser("json", help="Export full display & audio state as JSON")
+    p_json.add_argument("--display-only", action="store_true", help="Skip querying audio devices")
     subparsers.add_parser("lid-close", help="Handle laptop lid close (Clamshell mode)")
     subparsers.add_parser("lid-open", help="Handle laptop lid open")
 
@@ -898,7 +935,7 @@ def main():
     elif args.command == "status":
         print_status()
     elif args.command == "json":
-        export_json()
+        export_json(display_only=args.display_only)
     elif args.command == "lid-close":
         handle_lid_close()
     elif args.command == "lid-open":
