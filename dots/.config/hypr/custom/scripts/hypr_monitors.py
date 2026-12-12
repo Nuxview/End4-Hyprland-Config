@@ -29,7 +29,7 @@ STATE_FILE = CONFIG_DIR / "monitors_state.json"
 PID_FILE = Path("/tmp") / f"hypr-monitors-{os.getuid()}.pid"
 
 DEFAULT_STATE = {
-    "mode": "extend-right",
+    "mode": "extend-left",
     "ext_scale": 1.0,
     "ext_rate": "preferred",
     "ext_res": None,
@@ -494,23 +494,23 @@ def build_lua_config(internal_mon, external_mons, mode, ext_scale, vrr=False, ex
             e_name = ext.get("name", "")
             lines.append(f'hl.monitor({{ output = "{e_name}", mode = "preferred", position = "auto", scale = 1, mirror = "{int_name}" }})')
 
-    elif mode == "extend-left":
-        for ext in external_mons:
-            e_name = ext.get("name", "")
-            lines.append(f'hl.monitor({{ output = "{e_name}", mode = "{external_mode(ext, ext_rate, ext_res)}", position = "0x0", scale = {ext_scale}, vrr = {vrr_val} }})')
-        lines.append(f'hl.monitor({{ output = "{int_name}", mode = "preferred", position = "auto-right", scale = 1, bitdepth = 8 }})')
-
     elif mode == "extend-above":
         lines.append(f'hl.monitor({{ output = "{int_name}", mode = "preferred", position = "0x0", scale = 1, bitdepth = 8 }})')
         for ext in external_mons:
             e_name = ext.get("name", "")
             lines.append(f'hl.monitor({{ output = "{e_name}", mode = "{external_mode(ext, ext_rate, ext_res)}", position = "auto-up", scale = {ext_scale}, vrr = {vrr_val} }})')
 
-    else:  # extend-right (default)
+    elif mode == "extend-right":
         lines.append(f'hl.monitor({{ output = "{int_name}", mode = "preferred", position = "0x0", scale = 1, bitdepth = 8 }})')
         for ext in external_mons:
             e_name = ext.get("name", "")
             lines.append(f'hl.monitor({{ output = "{e_name}", mode = "{external_mode(ext, ext_rate, ext_res)}", position = "auto-right", scale = {ext_scale}, vrr = {vrr_val} }})')
+
+    else:  # extend-left (default)
+        for ext in external_mons:
+            e_name = ext.get("name", "")
+            lines.append(f'hl.monitor({{ output = "{e_name}", mode = "{external_mode(ext, ext_rate, ext_res)}", position = "0x0", scale = {ext_scale}, vrr = {vrr_val} }})')
+        lines.append(f'hl.monitor({{ output = "{int_name}", mode = "preferred", position = "auto-right", scale = 1, bitdepth = 8 }})')
 
     return "\n".join(lines) + "\n"
 
@@ -655,7 +655,7 @@ def handle_lid_open():
         state["clamshell"] = False
         save_state(state)
         if externals:
-            apply_configuration("extend-right", notify_user=False)
+            apply_configuration(DEFAULT_STATE["mode"], notify_user=False)
             notify("💻 Laptop Screen Restored", "Laptop lid opened. Restored extend display.", icon="computer")
         else:
             apply_configuration("laptop-only", notify_user=False)
@@ -683,18 +683,11 @@ def auto_detect(notify_user=True):
         state["vrr"] = False
 
     scale = get_optimal_scale(primary_ext, state)
-    mode = state.get("mode", "extend-right")
+    mode = state["mode"]
     if mode == "laptop-only":
-        mode = "extend-right"
+        mode = DEFAULT_STATE["mode"]
 
     apply_configuration(mode, scale_override=scale, notify_user=False)
-
-    # Auto-switch audio if HDMI sink exists
-    audio_info = get_audio_devices()
-    for sink in audio_info.get("sinks", []):
-        if "hdmi" in sink["name"].lower() or "digital stereo" in sink["name"].lower():
-            set_audio_sink(sink["id"])
-            break
 
     if notify_user:
         scale_label = f"{scale}x"
@@ -747,19 +740,24 @@ def export_json(display_only=False):
         for dm in e.get("drm_modes", []):
             resolutions.add(dm)
 
+        rate = round(e.get("refreshRate", 60))
+        available_rates = sorted(rates, reverse=True)
+        if rate in available_rates[6:]:
+            available_rates[5] = rate
+
         ext_data = {
             "name": e.get("name"),
             "description": e.get("description") or e.get("name"),
             "width": e.get("width"),
             "height": e.get("height"),
-            "rate": round(e.get("refreshRate", 60)),
+            "rate": rate,
             "scale": e.get("scale", 1.0),
             "disabled": e.get("disabled", False),
             "dpms": e.get("dpmsStatus", True),
             "vrr": e.get("vrr", False),
             "is_tv": e.get("is_tv", False),
             "is_4k": (e.get("width", 0) >= 3840 or e.get("height", 0) >= 2160),
-            "available_rates": sorted(list(rates), reverse=True)[:6],
+            "available_rates": available_rates[:6],
             "available_resolutions": sorted(list(resolutions), key=lambda x: int(x.split('x')[0]) if 'x' in x else 0, reverse=True)[:6]
         }
 
@@ -796,7 +794,7 @@ def show_menu(prefer_gui=True):
     if prefer_gui and toggle_script.exists():
         subprocess.run([str(toggle_script)])
         return
-    apply_configuration("extend-right")
+    apply_configuration(DEFAULT_STATE["mode"])
 
 # --- BACKGROUND DAEMON ---
 
@@ -964,15 +962,15 @@ def main():
     elif args.command == "mode":
         apply_configuration(args.mode_name, scale_override=args.scale)
     elif args.command == "scale":
-        apply_configuration(load_state().get("mode", "extend-right"), scale_override=args.scale_val)
+        apply_configuration(load_state()["mode"], scale_override=args.scale_val)
     elif args.command == "res":
-        apply_configuration(load_state().get("mode", "extend-right"), res_override=args.res_val)
+        apply_configuration(load_state()["mode"], res_override=args.res_val)
     elif args.command == "rate":
-        apply_configuration(load_state().get("mode", "extend-right"), rate_override=args.rate_val)
+        apply_configuration(load_state()["mode"], rate_override=args.rate_val)
     elif args.command == "vrr":
         curr = load_state().get("vrr", False)
         new_vrr = not curr if args.vrr_state == "toggle" else (args.vrr_state == "on")
-        apply_configuration(load_state().get("mode", "extend-right"), vrr_override=new_vrr)
+        apply_configuration(load_state()["mode"], vrr_override=new_vrr)
     elif args.command == "brightness":
         set_external_brightness(args.percent)
     elif args.command == "sunset":

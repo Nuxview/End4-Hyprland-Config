@@ -16,7 +16,8 @@ PanelWindow {
     screen: targetScreen
     margins.top: 8
     implicitWidth: Math.min(960, screen ? screen.width - 24 : 960)
-    implicitHeight: Math.min(510, screen ? screen.height - 96 : 510)
+    implicitHeight: Math.min(flyoutLayout.implicitHeight + 2 * flyoutLayout.anchors.margins,
+                             targetScreen ? targetScreen.height - 96 : Infinity)
     exclusiveZone: 0
     property bool opened: Quickshell.env("PROJECT_DISPLAY_SHOW") === "1"
     visible: opened && targetScreen !== null
@@ -52,7 +53,11 @@ PanelWindow {
 
     IpcHandler {
         target: "projectDisplay"
-        function toggle(): void { root.opened = !root.opened; }
+        function toggle(): void {
+            root.opened = !root.opened;
+            if (root.opened)
+                root.refreshState();
+        }
     }
 
     color: "transparent"
@@ -111,7 +116,7 @@ PanelWindow {
     property string activeMode: ""
     property var internalDisplay: null
     property real activeScale: 1.0
-    property string activeRate: "preferred"
+    property int activeRate: 0
     property string activeRes: "auto"
     property string extName: "External Display"
     property string extPort: ""
@@ -120,9 +125,7 @@ PanelWindow {
     property bool isTV: false
     property bool hasExternal: false
     property bool vrrEnabled: false
-    property bool extDpms: true
-
-    property var availableRates: [60, 75, 100]
+    property var availableRates: []
     property var availableResolutions: ["1920x1080", "1360x768", "1280x720"]
 
     readonly property list<var> audioSinks: Pipewire.nodes.values.filter(node => node.audio && node.isSink && !node.isStream)
@@ -145,36 +148,25 @@ PanelWindow {
     // Actions
     function applyMode(mode) {
         runCommand(["hypr-monitors", "mode", mode]);
-        refreshTimer.restart();
     }
 
     function applyScale(scale) {
         activeScale = scale;
         runCommand(["hypr-monitors", "scale", scale.toString()]);
-        refreshTimer.restart();
     }
 
     function applyRate(rate) {
-        activeRate = rate.toString();
         runCommand(["hypr-monitors", "rate", rate.toString()]);
-        refreshTimer.restart();
     }
 
     function applyRes(res) {
         activeRes = res;
         runCommand(["hypr-monitors", "res", res]);
-        refreshTimer.restart();
     }
 
     function toggleVRR() {
         vrrEnabled = !vrrEnabled;
         runCommand(["hypr-monitors", "vrr", vrrEnabled ? "on" : "off"]);
-        refreshTimer.restart();
-    }
-
-    function toggleDPMS() {
-        runCommand(["hypr-monitors", "dpms", "toggle"]);
-        refreshTimer.restart();
     }
 
     function selectAudioSink(sinkId) {
@@ -190,6 +182,7 @@ PanelWindow {
     Process {
         id: cmdProc
         running: false
+        onExited: refreshTimer.restart()
     }
 
     Timer {
@@ -212,15 +205,14 @@ PanelWindow {
                     root.activeMode = parsed.mode || "";
                     root.activeScale = parsed.ext_scale || 1.0;
                     root.vrrEnabled = parsed.vrr || false;
+                    root.activeRate = parsed.external && !parsed.external.disabled ? parsed.external.rate : 0;
+                    root.availableRates = parsed.external?.available_rates ?? [];
                     if (parsed.external) {
                         root.extName = parsed.external.description || parsed.external.name || "External Display";
                         root.extPort = parsed.external.name || "";
                         root.extResFormatted = parsed.external.width + "x" + parsed.external.height + " @" + parsed.external.rate + "Hz";
                         root.is4K = parsed.external.is_4k || false;
                         root.isTV = parsed.external.is_tv || false;
-                        root.extDpms = parsed.external.dpms !== false;
-                        if (parsed.external.available_rates && parsed.external.available_rates.length > 0)
-                            root.availableRates = parsed.external.available_rates;
                         if (parsed.external.available_resolutions && parsed.external.available_resolutions.length > 0)
                             root.availableResolutions = parsed.external.available_resolutions;
                     } else {
@@ -248,7 +240,7 @@ PanelWindow {
         Keys.onEscapePressed: root.opened = false
         Keys.onTabPressed: activeTab = (activeTab === 0 ? 1 : 0)
         Keys.onPressed: event => {
-            const modes = ["laptop-only", "mirror", "extend-right", "second-only"];
+            const modes = ["laptop-only", "mirror", "extend-left", "second-only"];
             const index = event.key - Qt.Key_1;
             if (root.activeMode && index >= 0 && index < modes.length && (index === 0 || root.hasExternal)) {
                 root.applyMode(modes[index]);
@@ -257,6 +249,7 @@ PanelWindow {
         }
 
         ColumnLayout {
+            id: flyoutLayout
             anchors.fill: parent
             anchors.margins: 20
             spacing: 14
@@ -325,10 +318,7 @@ PanelWindow {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            runCommand(["hypr-monitors", "auto"]);
-                            refreshTimer.restart();
-                        }
+                        onClicked: runCommand(["hypr-monitors", "auto"])
                     }
                 }
             }
@@ -434,6 +424,7 @@ PanelWindow {
                 id: contentScroll
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                Layout.preferredHeight: contentHeight
                 clip: true
                 contentHeight: activeTab === 0 ? displayLayout.implicitHeight : audioLayout.implicitHeight
                 ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
@@ -718,13 +709,6 @@ PanelWindow {
                                             color: activeMode === "laptop-only" ? root.theme.primary : root.theme.on_surface_variant
                                         }
                                     }
-
-                                    Rectangle {
-                                        implicitWidth: 22; implicitHeight: 22; radius: 6
-                                        color: root.theme.surface_container_lowest
-                                        Text { anchors.centerIn: parent; text: "1"; font.family: "JetBrainsMono Nerd Font"; font.pixelSize: 11; font.weight: Font.Bold; color: root.theme.on_surface_variant }
-                                    }
-
                                 }
 
                                 MouseArea {
@@ -777,13 +761,6 @@ PanelWindow {
                                             color: activeMode === "mirror" ? root.theme.primary : root.theme.on_surface_variant
                                         }
                                     }
-
-                                    Rectangle {
-                                        implicitWidth: 22; implicitHeight: 22; radius: 6
-                                        color: root.theme.surface_container_lowest
-                                        Text { anchors.centerIn: parent; text: "2"; font.family: "JetBrainsMono Nerd Font"; font.pixelSize: 11; font.weight: Font.Bold; color: root.theme.on_surface_variant }
-                                    }
-
                                 }
 
                                 MouseArea {
@@ -837,13 +814,6 @@ PanelWindow {
                                             color: activeMode.startsWith("extend") ? root.theme.primary : root.theme.on_surface_variant
                                         }
                                     }
-
-                                    Rectangle {
-                                        implicitWidth: 22; implicitHeight: 22; radius: 6
-                                        color: root.theme.surface_container_lowest
-                                        Text { anchors.centerIn: parent; text: "3"; font.family: "JetBrainsMono Nerd Font"; font.pixelSize: 11; font.weight: Font.Bold; color: root.theme.on_surface_variant }
-                                    }
-
                                 }
 
                                 MouseArea {
@@ -852,7 +822,7 @@ PanelWindow {
                                     enabled: hasExternal && activeMode !== ""
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: applyMode("extend-right")
+                                    onClicked: applyMode("extend-left")
                                 }
                             }
 
@@ -897,13 +867,6 @@ PanelWindow {
                                             color: activeMode === "second-only" ? root.theme.primary : root.theme.on_surface_variant
                                         }
                                     }
-
-                                    Rectangle {
-                                        implicitWidth: 22; implicitHeight: 22; radius: 6
-                                        color: root.theme.surface_container_lowest
-                                        Text { anchors.centerIn: parent; text: "4"; font.family: "JetBrainsMono Nerd Font"; font.pixelSize: 11; font.weight: Font.Bold; color: root.theme.on_surface_variant }
-                                    }
-
                                 }
 
                                 MouseArea {
@@ -999,20 +962,11 @@ PanelWindow {
                             anchors.margins: 14
                             spacing: 12
 
-                            // Header row with Device Name + Standby Sleep Button
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 8
 
-                                Item { Layout.preferredWidth: Math.max(0, dpmsButton.implicitWidth - 28) }
-
-                                Text {
-                                    Layout.preferredWidth: 20
-                                    text: isTV ? "tv" : "desktop_windows"
-                                    font.family: "Material Symbols Rounded"
-                                    font.pixelSize: 20
-                                    color: root.theme.primary
-                                }
+                                Item { Layout.preferredWidth: vrrButton.implicitWidth }
 
                                 ColumnLayout {
                                     Layout.fillWidth: true
@@ -1036,41 +990,38 @@ PanelWindow {
                                     }
                                 }
 
-                                // Standby DPMS Button
                                 Rectangle {
-                                    id: dpmsButton
-                                    implicitWidth: dpmsRow.implicitWidth + 14
-                                    implicitHeight: 28
-                                    radius: 8
-                                    color: extDpms ? (dpmsArea.containsMouse ? root.theme.surface_container_highest : root.theme.surface_container_lowest) : root.theme.error_container
-                                    border.color: extDpms ? root.theme.outline_variant : root.theme.error
+                                    id: vrrButton
+                                    implicitWidth: vrrRow.implicitWidth + 12
+                                    implicitHeight: 24
+                                    radius: 6
+                                    color: vrrEnabled ? root.theme.primary : root.theme.surface_container_lowest
+                                    border.color: vrrEnabled ? root.theme.primary : root.theme.outline_variant
                                     border.width: 1
 
                                     RowLayout {
-                                        id: dpmsRow
+                                        id: vrrRow
                                         anchors.centerIn: parent
-                                        spacing: 6
+                                        spacing: 4
                                         Text {
-                                            text: "power_settings_new"
+                                            text: "bolt"
                                             font.family: "Material Symbols Rounded"
-                                            font.pixelSize: 16
-                                            color: extDpms ? root.theme.on_surface_variant : root.theme.error
+                                            font.pixelSize: 14
+                                            color: vrrEnabled ? root.theme.on_primary : root.theme.on_surface_variant
                                         }
                                         Text {
-                                            text: extDpms ? "Sleep" : "Wake"
-                                            font.family: "Google Sans Flex"
-                                            font.pixelSize: 11
-                                            font.weight: Font.DemiBold
-                                            color: extDpms ? root.theme.on_surface : root.theme.error
+                                            text: vrrEnabled ? "VRR: ON" : "VRR: OFF"
+                                            font.family: "JetBrainsMono Nerd Font"
+                                            font.pixelSize: 10
+                                            font.weight: Font.Bold
+                                            color: vrrEnabled ? root.theme.on_primary : root.theme.on_surface_variant
                                         }
                                     }
 
                                     MouseArea {
-                                        id: dpmsArea
                                         anchors.fill: parent
-                                        hoverEnabled: true
                                         cursorShape: Qt.PointingHandCursor
-                                        onClicked: toggleDPMS()
+                                        onClicked: toggleVRR()
                                     }
                                 }
                             }
@@ -1080,50 +1031,12 @@ PanelWindow {
                                 Layout.fillWidth: true
                                 spacing: 6
 
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    Text {
-                                        text: "RESOLUTION"
-                                        font.family: "Google Sans Flex"
-                                        font.pixelSize: 10
-                                        font.weight: Font.Bold
-                                        color: root.theme.primary
-                                    }
-                                    Item { Layout.fillWidth: true }
-                                    // VRR Toggle Pill
-                                    Rectangle {
-                                        implicitWidth: vrrRow.implicitWidth + 12
-                                        implicitHeight: 24
-                                        radius: 6
-                                        color: vrrEnabled ? root.theme.primary : root.theme.surface_container_lowest
-                                        border.color: vrrEnabled ? root.theme.primary : root.theme.outline_variant
-                                        border.width: 1
-
-                                        RowLayout {
-                                            id: vrrRow
-                                            anchors.centerIn: parent
-                                            spacing: 4
-                                            Text {
-                                                text: "bolt"
-                                                font.family: "Material Symbols Rounded"
-                                                font.pixelSize: 14
-                                                color: vrrEnabled ? root.theme.on_primary : root.theme.on_surface_variant
-                                            }
-                                            Text {
-                                                text: vrrEnabled ? "VRR: ON" : "VRR: OFF"
-                                                font.family: "JetBrainsMono Nerd Font"
-                                                font.pixelSize: 10
-                                                font.weight: Font.Bold
-                                                color: vrrEnabled ? root.theme.on_primary : root.theme.on_surface_variant
-                                            }
-                                        }
-
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: toggleVRR()
-                                        }
-                                    }
+                                Text {
+                                    text: "RESOLUTION"
+                                    font.family: "Google Sans Flex"
+                                    font.pixelSize: 10
+                                    font.weight: Font.Bold
+                                    color: root.theme.primary
                                 }
 
                                 RowLayout {
@@ -1163,6 +1076,7 @@ PanelWindow {
                             // Refresh Rate Chips
                             ColumnLayout {
                                 Layout.fillWidth: true
+                                visible: availableRates.length > 0
                                 spacing: 6
 
                                 Text {
@@ -1179,11 +1093,12 @@ PanelWindow {
                                     Repeater {
                                         model: availableRates
                                         delegate: Rectangle {
+                                            readonly property bool selected: modelData === root.activeRate
                                             Layout.fillWidth: true
                                             implicitHeight: 28
                                             radius: 8
-                                            color: (activeRate === modelData.toString()) ? root.theme.primary : (hzArea.containsMouse ? root.theme.surface_container_highest : root.theme.surface_container_lowest)
-                                            border.color: (activeRate === modelData.toString()) ? root.theme.primary : root.theme.outline_variant
+                                            color: selected ? root.theme.primary : (hzArea.containsMouse ? root.theme.surface_container_highest : root.theme.surface_container_lowest)
+                                            border.color: selected ? root.theme.primary : root.theme.outline_variant
                                             border.width: 1
 
                                             Text {
@@ -1192,7 +1107,7 @@ PanelWindow {
                                                 font.family: "JetBrainsMono Nerd Font"
                                                 font.pixelSize: 11
                                                 font.weight: Font.Medium
-                                                color: (activeRate === modelData.toString()) ? root.theme.on_primary : root.theme.on_surface
+                                                color: selected ? root.theme.on_primary : root.theme.on_surface
                                             }
 
                                             MouseArea {
@@ -1617,21 +1532,6 @@ PanelWindow {
                         }
                     }
 
-                }
-            }
-
-            // --- FOOTER BAR ---
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 10
-
-                Item { Layout.fillWidth: true }
-
-                Text {
-                    text: "Esc or click outside to dismiss"
-                    font.family: "Google Sans Flex"
-                    font.pixelSize: 11
-                    color: root.theme.on_surface_variant
                 }
             }
         }
