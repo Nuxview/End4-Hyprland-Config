@@ -1,78 +1,102 @@
 #!/usr/bin/env bash
 
-CONFIG_FILE="$HOME/.config/illogical-impulse/config.json"
-JSON_PATH=".screenRecord.savePath"
-
-CUSTOM_PATH=$(jq -r "$JSON_PATH" "$CONFIG_FILE" 2>/dev/null)
-
-RECORDING_DIR=""
-
-if [[ -n "$CUSTOM_PATH" ]]; then
-    RECORDING_DIR="$CUSTOM_PATH"
-else
-    RECORDING_DIR="$HOME/Videos" # Use default path
-fi
-
-getdate() {
-    date '+%Y-%m-%d_%H.%M.%S'
-}
-getaudiooutput() {
-    pactl list sources | grep 'Name' | grep 'monitor' | cut -d ' ' -f2
-}
-getactivemonitor() {
-    hyprctl monitors -j | jq -r '.[] | select(.focused == true) | .name'
+notify() {
+    notify-send -a Recorder "$@" || :
 }
 
-mkdir -p "$RECORDING_DIR"
-cd "$RECORDING_DIR" || exit
+die() {
+    notify "Recording failed" "$1"
+    printf '%s\n' "$1" >&2
+    exit 1
+}
 
-# parse --region <value> without modifying $@ so other flags like --fullscreen still work
-ARGS=("$@")
-MANUAL_REGION=""
-SOUND_FLAG=0
-FULLSCREEN_FLAG=0
-for ((i=0;i<${#ARGS[@]};i++)); do
-    if [[ "${ARGS[i]}" == "--region" ]]; then
-        if (( i+1 < ${#ARGS[@]} )); then
-            MANUAL_REGION="${ARGS[i+1]}"
-        else
-            notify-send "Recording cancelled" "No region specified for --region" -a 'Recorder' & disown
-            exit 1
-        fi
-    elif [[ "${ARGS[i]}" == "--sound" ]]; then
-        SOUND_FLAG=1
-    elif [[ "${ARGS[i]}" == "--fullscreen" ]]; then
-        FULLSCREEN_FLAG=1
-    fi
+sound=0
+target=region
+region=
+output=
+operation=start
+while (($#)); do
+    case "$1" in
+        --sound) sound=1 ;;
+        --fullscreen) target=screen ;;
+        --portal) target=portal ;;
+        --status) operation=status ;;
+        --stop) operation=stop ;;
+        --region|--output)
+            [[ $# -ge 2 && -n $2 ]] || die "Missing value for $1."
+            if [[ $1 == --region ]]; then region=$2; else output=$2; fi
+            shift ;;
+        *) die "Unknown recording option: $1." ;;
+    esac
+    shift
 done
 
-if pgrep wf-recorder > /dev/null; then
-    notify-send "Recording Stopped" "Stopped" -a 'Recorder' &
-    pkill wf-recorder &
-else
-    if [[ $FULLSCREEN_FLAG -eq 1 ]]; then
-        notify-send "Starting recording" 'recording_'"$(getdate)"'.mp4' -a 'Recorder' & disown
-        if [[ $SOUND_FLAG -eq 1 ]]; then
-            wf-recorder -o "$(getactivemonitor)" --pixel-format yuv420p -f './recording_'"$(getdate)"'.mp4' -t --audio="$(getaudiooutput)"
-        else
-            wf-recorder -o "$(getactivemonitor)" --pixel-format yuv420p -f './recording_'"$(getdate)"'.mp4' -t
-        fi
-    else
-        # If a manual region was provided via --region, use it; otherwise run slurp as before.
-        if [[ -n "$MANUAL_REGION" ]]; then
-            region="$MANUAL_REGION"
-        else
-            if ! region="$(slurp 2>&1)"; then
-                notify-send "Recording cancelled" "Selection was cancelled" -a 'Recorder' & disown
-                exit 1
-            fi
-        fi
+: "${XDG_RUNTIME_DIR:?A desktop session is required}"
+session_dir="$XDG_RUNTIME_DIR/end4-recorder-${HYPRLAND_INSTANCE_SIGNATURE:-default}"
+mkdir -p -- "$session_dir" || die "Could not create the recording session directory."
+pid_file="$session_dir/pid"
+exec 9>"$session_dir/lock" || die "Could not open the recording session lock."
 
-        notify-send "Starting recording" 'recording_'"$(getdate)"'.mp4' -a 'Recorder' & disown
-        if [[ $SOUND_FLAG -eq 1 ]]; then
-            wf-recorder --pixel-format yuv420p -f './recording_'"$(getdate)"'.mp4' -t --geometry "$region" --audio="$(getaudiooutput)"
-        else
-            wf-recorder --pixel-format yuv420p -f './recording_'"$(getdate)"'.mp4' -t --geometry "$region"
-        fi
+if ! flock -n 9; then
+    [[ $operation == status ]] && exit 0
+    if read -r pid < "$pid_file" && [[ $pid =~ ^[1-9][0-9]*$ ]]; then
+        kill -INT "$pid" 2>/dev/null
     fi
+    exit
+fi
+[[ $operation == status ]] && exit 1
+[[ $operation == stop ]] && exit 0
+
+if [[ $target == portal ]]; then
+    command -v gpu-screen-recorder >/dev/null || die "Install GPU Screen Recorder to capture a window or workspace."
+    recorder=(gpu-screen-recorder -w portal -f 30 -k h264 -fallback-cpu-encoding yes)
+    ((sound)) && recorder+=(-a default_output -ac aac)
+else
+    recorder=(wf-recorder --pixel-format yuv420p -t -y)
+    if [[ $target == screen && -z $output ]]; then
+        output=$(hyprctl monitors -j | jq -er '.[] | select(.focused) | .name') ||
+            die "Could not identify the focused monitor."
+    fi
+    [[ -z $output ]] || recorder+=(-o "$output")
+    if [[ $target == region ]]; then
+        if [[ -z $region ]]; then
+            region=$(slurp) || exit 0
+        fi
+        [[ $region =~ ^-?[0-9]+,-?[0-9]+\ [1-9][0-9]*x[1-9][0-9]*$ ]] || die "Invalid recording region."
+        recorder+=(--geometry "$region")
+    fi
+    if ((sound)); then
+        sink=$(pactl get-default-sink) && [[ -n $sink ]] || die "Could not identify the desktop audio output."
+        recorder+=("--audio=$sink.monitor")
+    fi
+fi
+
+config="${XDG_CONFIG_HOME:-$HOME/.config}/illogical-impulse/config.json"
+save_dir=$(jq -er '.screenRecord.savePath | strings | select(length > 0)' "$config" 2>/dev/null) ||
+    save_dir=$(xdg-user-dir VIDEOS 2>/dev/null)
+save_dir=${save_dir:-$HOME/Videos}
+mkdir -p -- "$save_dir" || die "Could not create the recording directory."
+file=$(mktemp --suffix=.mp4 "$save_dir/recording_$(date '+%Y-%m-%d_%H.%M.%S')_XXXXXX") ||
+    die "Could not create a recording file."
+
+# Each recorder uses a different flag for the destination.
+if [[ $target == portal ]]; then
+    recorder+=(-o "$file")
+else
+    recorder+=(-f "$file")
+fi
+"${recorder[@]}" &
+pid=$!
+printf '%s\n' "$pid" > "$pid_file"
+wait "$pid"
+status=$?
+rm -f -- "$pid_file"
+
+if [[ ! -s $file ]]; then
+    rm -f -- "$file"
+    ((status == 0)) || die "The recorder did not produce a video. Check the recorder output."
+elif ((status == 0 || status == 130 || status == 255)); then
+    notify "Recording saved" "$file"
+else
+    die "The recorder exited with status $status. Partial recording: $file"
 fi

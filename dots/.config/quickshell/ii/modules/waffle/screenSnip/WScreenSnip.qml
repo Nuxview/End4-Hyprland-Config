@@ -79,6 +79,11 @@ Scope {
     }
 
     GlobalShortcut {
+        name: "captureMenu"
+        description: "Open the screen snip tool"
+        onPressed: root.record()
+    }
+    GlobalShortcut {
         name: "regionScreenshot"
         description: "Takes a screenshot of the selected region"
         onPressed: root.screenshot()

@@ -46,3 +46,15 @@ Run the isolated checks with:
 ```bash
 python3 sdata/test-reapply-custom-configs.py
 ```
+
+## Capture menu
+
+In the ii shell, **Super+Shift+R** opens the capture menu and stops an active
+desktop recording. Use the Hyprland sharing chooser for a window or workspace.
+That option requires `gpu-screen-recorder`. Sharing a workspace in the
+background also requires Hyprland 0.57 and xdg-desktop-portal-hyprland 1.5 or
+newer. Desktop captures with audio use the default output device.
+
+For a browser tab, use the Chromium recording page to choose the destination
+and start or stop capture. Enable tab audio on the page and in the browser's
+sharing dialog to include it.
