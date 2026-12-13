@@ -16,6 +16,8 @@ Scope {
     property var focusedScreen: Quickshell.screens.find(s => s.name === Hyprland.focusedMonitor?.name)
 
     property string currentIndicator: "volume"
+    property string lockKey: ""
+    property bool lockEnabled: false
     property var indicators: [
         {
             id: "volume",
@@ -92,6 +94,54 @@ Scope {
         }
     }
 
+    component LockKeyReader: Process {
+        id: reader
+        required property string key
+        required property string hyprlandField
+        command: ["sh", "-c",
+            "for led in /sys/class/leds/*::\"$1\"/brightness; do [ -r \"$led\" ] && exec cat \"$led\"; done; hyprctl devices -j | jq -r --arg field \"$2\" '.keyboards[] | select(.main) | .[$field]'",
+            "lock-key", key, hyprlandField]
+
+        function readAfterRelease() {
+            ledDelay.restart();
+        }
+
+        readonly property Timer ledDelay: Timer {
+            interval: 50
+            onTriggered: {
+                if (reader.running)
+                    restart();
+                else
+                    reader.running = true;
+            }
+        }
+
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const state = text.trim();
+                if (!["0", "1", "true", "false"].includes(state))
+                    return;
+                root.lockKey = reader.key;
+                root.lockEnabled = state === "1" || state === "true";
+                root.protectionMessage = "";
+                root.currentIndicator = "lock";
+                root.triggerOsd();
+            }
+        }
+    }
+
+    LockKeyReader {
+        id: capsLockReader
+        key: "capslock"
+        hyprlandField: "capsLock"
+    }
+
+    LockKeyReader {
+        id: numLockReader
+        key: "numlock"
+        hyprlandField: "numLock"
+    }
+
     Loader {
         id: osdLoader
         active: GlobalStates.osdVolumeOpen
@@ -100,12 +150,7 @@ Scope {
             id: osdRoot
             color: "transparent"
 
-            Connections {
-                target: root
-                function onFocusedScreenChanged() {
-                    osdRoot.screen = root.focusedScreen;
-                }
-            }
+            screen: root.focusedScreen ?? null
 
             WlrLayershell.namespace: "quickshell:onScreenDisplay"
             WlrLayershell.layer: WlrLayer.Overlay
@@ -155,8 +200,48 @@ Scope {
                         spacing: 0
 
                         Loader {
-                            id: osdIndicatorLoader
-                            source: root.indicators.find(i => i.id === root.currentIndicator)?.sourceUrl
+                            source: root.indicators.find(i => i.id === root.currentIndicator)?.sourceUrl ?? ""
+                        }
+
+                        Loader {
+                            active: root.currentIndicator === "lock"
+                            sourceComponent: Item {
+                                implicitWidth: lockPill.implicitWidth + 2 * Appearance.sizes.elevationMargin
+                                implicitHeight: lockPill.implicitHeight + 2 * Appearance.sizes.elevationMargin
+
+                                StyledRectangularShadow {
+                                    target: lockPill
+                                }
+
+                                Rectangle {
+                                    id: lockPill
+                                    anchors.centerIn: parent
+                                    width: implicitWidth
+                                    height: implicitHeight
+                                    implicitWidth: lockRow.implicitWidth + 32
+                                    implicitHeight: lockRow.implicitHeight + 18
+                                    color: Appearance.colors.colLayer0
+                                    radius: Appearance.rounding.full
+
+                                    RowLayout {
+                                        id: lockRow
+                                        anchors.centerIn: parent
+                                        spacing: 10
+
+                                        MaterialSymbol {
+                                            text: root.lockKey === "capslock" ? "keyboard_capslock" : "dialpad"
+                                            iconSize: 24
+                                            color: Appearance.colors.colOnLayer0
+                                        }
+
+                                        StyledText {
+                                            readonly property string keyName: root.lockKey === "capslock" ? Translation.tr("Caps Lock") : Translation.tr("Num Lock")
+                                            text: (root.lockEnabled ? Translation.tr("%1 on") : Translation.tr("%1 off")).arg(keyName)
+                                            color: Appearance.colors.colOnLayer0
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         Item {
@@ -205,6 +290,13 @@ Scope {
 
     IpcHandler {
         target: "osdVolume"
+
+        function lockKey(key: string): void {
+            if (key === "capslock")
+                capsLockReader.readAfterRelease();
+            else if (key === "numlock")
+                numLockReader.readAfterRelease();
+        }
 
         function trigger() {
             root.triggerOsd();
