@@ -164,6 +164,46 @@ Singleton {
         }
     }
 
+    readonly property string fileQuery: {
+        const text = root.query.trim();
+        const prefix = Config.options.search.prefix;
+        const special = [prefix.action, prefix.app, prefix.clipboard, prefix.emojis, prefix.math, prefix.shellCommand, prefix.webSearch];
+        return text.length >= 2 && !special.some(p => p && text.startsWith(p)) ? text : "";
+    }
+    property var fileMatches: []
+
+    onFileQueryChanged: {
+        root.fileMatches = [];
+        fileSearch.running = false;
+        fileSearchDelay.restart();
+    }
+
+    Timer {
+        id: fileSearchDelay
+        interval: 180
+        onTriggered: {
+            if (!root.fileQuery)
+                return;
+            if (fileSearch.running) {
+                restart();
+                return;
+            }
+            fileSearch.requestedQuery = root.fileQuery;
+            fileSearch.exec(["python3", Quickshell.shellPath("scripts/search/files.py"), root.fileQuery]);
+        }
+    }
+
+    Process {
+        id: fileSearch
+        property string requestedQuery
+        stdout: StdioCollector {
+            onStreamFinished: {
+                if (text && fileSearch.requestedQuery === root.fileQuery)
+                    root.fileMatches = JSON.parse(text);
+            }
+        }
+    }
+
     property list<var> results: {
         // Search results are handled here
         ////////////////// Skip? //////////////////
@@ -339,6 +379,24 @@ Singleton {
 
         //////////////// Apps //////////////////
         result = result.concat(appResultObjects);
+
+        if (root.fileMatches.length > 0) {
+            const home = FileUtils.trimFileProtocol(Directories.home);
+            result = result.concat(root.fileMatches.map(path => {
+                const slash = path.lastIndexOf("/");
+                const parent = path.slice(0, slash);
+                return resultComp.createObject(null, {
+                    id: path,
+                    type: Translation.tr("File"),
+                    name: path.slice(slash + 1),
+                    comment: parent === home ? "~" : parent.startsWith(home + "/") ? "~" + parent.slice(home.length) : parent,
+                    iconType: LauncherSearchResult.IconType.Material,
+                    iconName: "description",
+                    verb: Translation.tr("Open"),
+                    execute: () => Quickshell.execDetached(["xdg-open", path])
+                });
+            }).filter(Boolean));
+        }
 
         ////////// Launcher actions ////////////
         result = result.concat(launcherActionObjects);

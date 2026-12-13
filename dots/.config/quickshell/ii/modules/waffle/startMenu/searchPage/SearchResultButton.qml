@@ -108,8 +108,9 @@ WChoiceButton {
 
         WText {
             Layout.fillWidth: true
-            visible: root.firstEntry
-            text: root.entry.type
+            visible: root.firstEntry || root.entry.type === Translation.tr("File")
+            textFormat: Text.PlainText
+            text: root.entry.type === Translation.tr("File") ? root.entry.comment : root.entry.type
             color: Looks.colors.accentUnfocused
             elide: Text.ElideRight
         }
