@@ -9,6 +9,70 @@ import Quickshell.Hyprland
 Scope {
     id: root
 
+    property bool captureMenuOpen: false
+    property string captureTarget: ""
+    property bool captureSound: false
+
+    function showCapture() {
+        if (root.captureMenuOpen) {
+            root.captureMenuOpen = false;
+            return;
+        }
+        recorderStatus.running = true;
+    }
+
+    Process {
+        id: recorderStatus
+        command: [Directories.recordScriptPath, "--status"]
+        onExited: exitCode => {
+            root.dismiss();
+            if (exitCode === 0)
+                Quickshell.execDetached([Directories.recordScriptPath, "--stop"]);
+            else
+                root.captureMenuOpen = true;
+        }
+    }
+
+    Loader {
+        active: root.captureMenuOpen
+        sourceComponent: CaptureMenu {
+            screen: Quickshell.screens.find(s => s.name === Hyprland.focusedMonitor?.name) ?? null
+            onDismiss: root.captureMenuOpen = false
+            onChosen: (target, sound) => {
+                root.captureTarget = target;
+                root.captureSound = sound;
+                root.captureMenuOpen = false;
+                startCapture.restart();
+            }
+        }
+    }
+
+    Timer {
+        id: startCapture
+        interval: 150
+        onTriggered: {
+            switch (root.captureTarget) {
+            case "screenshot":
+                root.screenshot();
+                break;
+            case "region":
+                if (root.captureSound)
+                    root.recordWithSound();
+                else
+                    root.record();
+                break;
+            case "screen":
+            case "portal":
+                const option = root.captureTarget === "screen" ? "--fullscreen" : "--portal";
+                Quickshell.execDetached([Directories.recordScriptPath, option, ...(root.captureSound ? ["--sound"] : [])]);
+                break;
+            case "tab":
+                Quickshell.execDetached(["xdg-open", Quickshell.shellPath("scripts/videos/tab-recorder.html")]);
+                break;
+            }
+        }
+    }
+
     function dismiss() {
         GlobalStates.regionSelectorOpen = false
     }
@@ -73,6 +137,10 @@ Scope {
     IpcHandler {
         target: "region"
 
+        function capture() {
+            root.showCapture()
+        }
+
         function screenshot() {
             root.screenshot()
         }
@@ -90,6 +158,11 @@ Scope {
         }
     }
 
+    GlobalShortcut {
+        name: "captureMenu"
+        description: "Open capture options or stop recording"
+        onPressed: root.showCapture()
+    }
     GlobalShortcut {
         name: "regionScreenshot"
         description: "Takes a screenshot of the selected region"

@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Record a browser tab</title>
+<style>
+    :root { color-scheme: light dark; font: 16px system-ui, sans-serif; }
+    main { max-width: 32rem; margin: 12vh auto; padding: 1rem; }
+    h1 { font-size: 1.6rem; }
+    button { padding: 0.5rem 0.85rem; font: inherit; }
+    label { display: block; margin: 1rem 0; }
+</style>
+<main>
+    <h1>Record a browser tab</h1>
+    <button id="destination">Choose where to save</button>
+    <label><input type="checkbox" id="audio"> Include tab audio</label>
+    <button id="start" disabled>Choose tab and record</button>
+    <button id="stop" disabled>Stop and save</button>
+    <p id="status" role="status"></p>
+</main>
+<script>
+    const destination = document.querySelector("#destination");
+    const sound = document.querySelector("#audio");
+    const start = document.querySelector("#start");
+    const stop = document.querySelector("#stop");
+    const status = document.querySelector("#status");
+    let file;
+    let recorder;
+
+    function finish() {
+        stop.disabled = true;
+        if (recorder?.state === "recording")
+            recorder.stop();
+    }
+
+    if (!navigator.mediaDevices?.getDisplayMedia || !window.showSaveFilePicker || !window.MediaRecorder) {
+        status.textContent = "Open this page in a Chromium browser that supports tab capture and local file saving.";
+        destination.disabled = true;
+    }
+
+    destination.onclick = async () => {
+        try {
+            const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+            file = await window.showSaveFilePicker({
+                suggestedName: `tab-recording-${stamp}.webm`,
+                startIn: "videos",
+                types: [{ description: "WebM video", accept: { "video/webm": [".webm"] } }]
+            });
+            start.disabled = false;
+            status.textContent = file.name;
+        } catch (error) {
+            if (error.name !== "AbortError")
+                status.textContent = error.message;
+        }
+    };
+
+    start.onclick = async () => {
+        start.disabled = destination.disabled = sound.disabled = true;
+        let stream;
+        let writer;
+        try {
+            stream = await navigator.mediaDevices.getDisplayMedia({
+                video: { displaySurface: "browser" },
+                audio: sound.checked,
+                monitorTypeSurfaces: "exclude",
+                selfBrowserSurface: "exclude",
+                surfaceSwitching: "exclude",
+                systemAudio: "exclude"
+            });
+            const video = stream.getVideoTracks()[0];
+            if (video.getSettings().displaySurface !== "browser")
+                throw new Error("Choose a browser tab in the sharing dialog.");
+            if (sound.checked && stream.getAudioTracks().length === 0)
+                throw new Error("Enable tab audio in the sharing dialog and try again.");
+
+            recorder = new MediaRecorder(stream, { mimeType: "video/webm" });
+            writer = (await file.createWritable()).getWriter();
+            let failure;
+            recorder.ondataavailable = ({ data }) => {
+                if (data.size) {
+                    writer.write(data).catch(error => {
+                        failure ??= error;
+                        finish();
+                    });
+                }
+            };
+            recorder.onerror = event => {
+                failure ??= event.error;
+            };
+            recorder.onstop = async () => {
+                stream.getTracks().forEach(track => track.stop());
+                stop.disabled = true;
+                try {
+                    if (failure)
+                        throw failure;
+                    await writer.close();
+                    status.textContent = `Saved ${file.name}`;
+                } catch (error) {
+                    await writer.abort().catch(() => {});
+                    status.textContent = `Could not save the recording. ${error.message}`;
+                } finally {
+                    recorder = undefined;
+                    file = undefined;
+                    destination.disabled = sound.disabled = false;
+                }
+            };
+
+            video.addEventListener("ended", finish, { once: true });
+            if (video.readyState !== "live")
+                throw new Error("The selected tab stopped sharing.");
+            recorder.start(1000);
+            stop.disabled = false;
+            status.textContent = "Recording. Return here or stop sharing in the browser to save.";
+        } catch (error) {
+            stream?.getTracks().forEach(track => track.stop());
+            if (writer)
+                await writer.abort().catch(() => {});
+            recorder = undefined;
+            status.textContent = error.name === "AbortError" || error.name === "NotAllowedError"
+                ? "Tab selection was cancelled." : error.message;
+            start.disabled = destination.disabled = sound.disabled = false;
+        }
+    };
+
+    stop.onclick = finish;
+    window.addEventListener("beforeunload", event => {
+        if (recorder) {
+            event.preventDefault();
+            event.returnValue = "";
+        }
+    });
+</script>
+</html>

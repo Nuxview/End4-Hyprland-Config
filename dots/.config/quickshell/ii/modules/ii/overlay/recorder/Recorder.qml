@@ -46,19 +46,10 @@ StyledOverlayWidget {
 
                 BigRecorderButton {
                     materialSymbol: "screen_record"
-                    name: "Record region"
+                    name: "Open capture options"
                     onClicked: {
                         GlobalStates.overlayOpen = false;
-                        Quickshell.execDetached(["qs", "-p", Quickshell.shellPath(""), "ipc", "call", "region", "recordWithSound"]);
-                    }
-                }
-                
-                BigRecorderButton {
-                    materialSymbol: "capture"
-                    name: "Record screen"
-                    onClicked: {
-                        GlobalStates.overlayOpen = false;
-                        Quickshell.execDetached([Directories.recordScriptPath, "--fullscreen", "--sound"]);
+                        Quickshell.execDetached(["qs", "-p", Quickshell.shellPath(""), "ipc", "call", "region", "capture"]);
                     }
                 }
             }
