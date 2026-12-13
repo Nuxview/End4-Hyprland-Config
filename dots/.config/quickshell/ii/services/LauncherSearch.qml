@@ -275,22 +275,23 @@ Singleton {
                                            })
             });
         });
-        const commandResultObject = resultComp.createObject(null, {
-            name: StringUtils.cleanPrefix(root.query, Config.options.search.prefix.shellCommand).replace("file://", ""),
-                                                            verb: Translation.tr("Run"),
-                                                            type: Translation.tr("Command"),
-                                                            fontType: LauncherSearchResult.FontType.Monospace,
-                                                            iconName: 'terminal',
-                                                            iconType: LauncherSearchResult.IconType.Material,
-                                                            execute: () => {
-                                                                let cleanedCommand = root.query.replace("file://", "");
-                                                                cleanedCommand = StringUtils.cleanPrefix(cleanedCommand, Config.options.search.prefix.shellCommand);
-                                                                if (cleanedCommand.startsWith(Config.options.search.prefix.shellCommand)) {
-                                                                    cleanedCommand = cleanedCommand.slice(Config.options.search.prefix.shellCommand.length);
-                                                                }
-                                                                Quickshell.execDetached(["bash", "-c", root.query.startsWith('sudo') ? `${Config.options.apps.terminal} fish -C '${cleanedCommand}'` : cleanedCommand]);
-                                                            }
-        });
+        const command = StringUtils.cleanPrefix(root.query, Config.options.search.prefix.shellCommand)
+            .replace(/^\s+/, "").replace(/^file:\/\/(?=\/)/, "");
+        const commandResultObject = command ? resultComp.createObject(null, {
+            name: command,
+            verb: Translation.tr("Run"),
+            type: Translation.tr("Command"),
+            fontType: LauncherSearchResult.FontType.Monospace,
+            iconName: "terminal",
+            iconType: LauncherSearchResult.IconType.Material,
+            execute: () => {
+                if (/^sudo(?:\s|$)/.test(command)) {
+                    Quickshell.execDetached(["bash", "-c", `${Config.options.apps.terminal} -e fish -C "$1"`, "launcher-command", command]);
+                } else {
+                    Quickshell.execDetached(["bash", "-c", command]);
+                }
+            }
+        }) : null;
         const webSearchResultObject = resultComp.createObject(null, {
             name: StringUtils.cleanPrefix(root.query, Config.options.search.prefix.webSearch),
                                                               verb: Translation.tr("Search"),
@@ -331,7 +332,7 @@ Singleton {
         const startsWithWebSearchPrefix = root.query.startsWith(Config.options.search.prefix.webSearch);
         if (startsWithNumber || startsWithMathPrefix) {
             result.push(mathResultObject);
-        } else if (startsWithShellCommandPrefix) {
+        } else if (startsWithShellCommandPrefix && commandResultObject) {
             result.push(commandResultObject);
         } else if (startsWithWebSearchPrefix) {
             result.push(webSearchResultObject);
@@ -345,7 +346,7 @@ Singleton {
 
         /// Math result, command, web search ///
         if (Config.options.search.prefix.showDefaultActionsWithoutPrefix) {
-            if (!startsWithShellCommandPrefix)
+            if (!startsWithShellCommandPrefix && commandResultObject)
                 result.push(commandResultObject);
             if (!startsWithNumber && !startsWithMathPrefix)
                 result.push(mathResultObject);
