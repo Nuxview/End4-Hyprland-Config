@@ -189,7 +189,10 @@ RippleButton {
                 font.pixelSize: Appearance.font.pixelSize.smaller
                 color: root.selected ? Appearance.colors.colOnPrimaryContainer : Appearance.colors.colSubtext
                 visible: root.itemType && root.itemType != Translation.tr("App")
-                text: root.itemType
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                elide: Text.ElideMiddle
+                text: root.itemType === Translation.tr("File") ? root.itemType + " · " + root.entry.comment : root.itemType
             }
             RowLayout {
                 Loader { // Checkmark for copied clipboard entry
